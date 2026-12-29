@@ -1,0 +1,28 @@
+{
+ "window": [
+  1280,
+  480
+ ],
+ "shots": [
+  {
+   "file": "screenshots/1.png",
+   "url": "game/index.html?shot=1",
+   "scene": "donkeys vs elephants in the house, house just fled +67cm, aim line and weight meter"
+  },
+  {
+   "file": "screenshots/2.png",
+   "url": "game/index.html?shot=2",
+   "scene": "close-up sweeping a donkey with brush trail, freeze past the elephant guard"
+  },
+  {
+   "file": "screenshots/3.png",
+   "url": "game/index.html?shot=3",
+   "scene": "donkey takeout direct hit on an elephant, ice spray in the house"
+  },
+  {
+   "file": "screenshots/4.png",
+   "url": "game/index.html?shot=4",
+   "scene": "donkeys win 5-3 result card with stats"
+  }
+ ]
+}

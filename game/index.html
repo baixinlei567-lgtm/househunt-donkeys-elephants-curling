@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HOUSEHUNT — donkeys vs elephants, the house flees your closest stone</title>
+<style>
+ html,body{margin:0;background:#07131f;color:#eaf6ff;font-family:Arial,Helvetica,sans-serif}
+ #wrap{width:1280px;margin:0 auto}canvas{display:block;width:1280px;height:480px;background:#dff3ff;cursor:crosshair}
+ #bar{width:1280px;box-sizing:border-box;padding:7px 12px;background:#0b2236;font-size:14px}
+ button{background:#ffb020;border:0;border-radius:6px;padding:6px 12px;font-weight:700;cursor:pointer;margin-right:6px}
+</style></head><body><div id="wrap">
+<canvas id="c" width="1280" height="480"></canvas>
+<div id="bar"><button id="bThrow">HOLD TO CHARGE · RELEASE TO THROW</button>
+<button id="bSweep">HOLD TO SWEEP</button><button id="bSpin">SPIN: IN-TURN</button>
+<button id="bMode">CAMPAIGN MAP</button><button id="bSound">SOUND ON</button>
+<span>Mouse aim · A/D spin · hold Space charge, release throw · hold mouse/Space while sliding to sweep · M map · N mute</span></div>
+</div>
+<script>
+'use strict';
+/* HOUSEHUNT — donkeys vs elephants, the house flees your closest stone
+   You play the DONKEYS (long ears, grey, amber); the AI rivals are
+   the ELEPHANTS (big ears, trunks, blue-grey, red). Every stone is
+   a donkey or an elephant, drawn top-down on the granite.
+   48 ends · 12 rinks · 8 rivals · 6 ice types · 24 shot calls
+   Twist: after every stone stops, the house (target rings) slides
+   AWAY from whichever stone is closest to the button. A perfect
+   draw scares the target off; a rival's shot stone can chase the
+   house straight onto yours. Guards, takeouts and freezes all
+   change meaning because the scoring rings will not sit still. */
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=1280,H=480,TAU=Math.PI*2;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),lerp=(a,b,t)=>a+(b-a)*t;
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function mulberry(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const ICE=[
+ {name:'Championship Pebble',friction:.62,curl:1.0,tint:'#e8f6ff',note:'honest ice, true curl'},
+ {name:'Black Ice',friction:.42,curl:1.35,tint:'#cfe9f7',note:'slick and swingy'},
+ {name:'Frostbite Sheet',friction:.86,curl:.72,tint:'#f4fbff',note:'slow, stones die early'},
+ {name:'River Ice',friction:.55,curl:1.15,tint:'#d9f2ec',note:'green tint, late break'},
+ {name:'Arena Flood',friction:.74,curl:.9,tint:'#e2efff',note:'heavy sheet, hit weight rules'},
+ {name:'Midnight Glass',friction:.36,curl:1.5,tint:'#c9def2',note:'fastest ice on tour'}];
+const RIVALS=[
+ {name:'Marta "The Metronome" Voss',skill:.55,style:'draws to the button',color:'#e23b3b'},
+ {name:'Old Finn Halvorsen',skill:.60,style:'guards and patience',color:'#e23b3b'},
+ {name:'June Park',skill:.65,style:'freeze artist',color:'#e23b3b'},
+ {name:'Silas Crane',skill:.70,style:'takeout merchant',color:'#e23b3b'},
+ {name:'Ada Lindqvist',skill:.74,style:'hits and rolls',color:'#e23b3b'},
+ {name:'Marco Reyes',skill:.78,style:'runbacks and doubles',color:'#e23b3b'},
+ {name:'Ingrid "Icebox" Nilsen',skill:.84,style:'never blinks',color:'#e23b3b'},
+ {name:'The Housekeeper',skill:.90,style:'the house flees toward her',color:'#e23b3b'}];
+const RINK_NAMES=['First Frost','Pebble Yard','The Long Sheet','Guard Alley','Frostbite Bowl','Riverbend','Arena of Echoes','Midnight Glassworks','The Narrow House','Champion\'s Corridor','Housekeeper\'s Hall','The Fleeing Final'];
+const RINKS=RINK_NAMES.map((name,i)=>{const r=mulberry(90210+i*7717);return{
+ name,ice:ICE[i%6],rival:RIVALS[Math.floor(i*8/12)],flee:12+i*2.2,
+ pebbleSeed:Math.floor(r()*1e9),houseDrift:(r()-.5)*36,
+ patches:(()=>{const ps=[];let guard=0;while(ps.length<3+(i%3)&&guard++<80){const q={x:420+r()*520,y:120+r()*260,r:40+r()*46,kind:r()<.5?'frost':'slick'};if(ps.every(o=>Math.hypot(o.x-q.x,o.y-q.y)>150))ps.push(q)}return ps})()}});
+const SHOT_CALLS=['DONKEY DRAW TO THE BUTTON','GUARD THE HOUSE','TAKEOUT!','FREEZE ON IT','HIT AND ROLL','DOUBLE TAKEOUT','RAISE THE GUARD','CHIP THE CORNER','BLANK THE END','PEEL THE GUARD','DRAW AROUND','TAP IT BACK','RUNBACK!','ANGLE RAISE','COME AROUND','WICK SHOT','PROMOTE THE STONE','CLEAR THE FRONT','BURY THE DRAW','SPLIT THE HOUSE','NOSE HIT','ROLLOUT','CHASE THE HOUSE','DONKEYS VS ELEPHANTS!'];
+const SHEET={x:36,y:64,w:1208,h:368},HACK={x:150,y:248},HOUSE_R=112,STONE_R=16;
+let save={unlocked:1,trophies:0};try{save=Object.assign(save,JSON.parse(localStorage.getItem('househunt')||'{}'))}catch(e){}
+const G={screen:'menu',rink:0,end:1,endsPerMatch:4,score:[0,0],hammer:0,turn:0,
+ stones:[],thrown:[0,0],stonesPerEnd:4,house:{x:1072,y:248},houseFrom:null,houseAnim:0,
+ aim:-0.02,spin:1,power:0,charging:false,chargeDir:1,sliding:null,sweeping:false,
+ banner:'',bannerT:0,call:'',particles:[],trail:[],shake:0,zoom:1,camX:0,camY:0,
+ stats:{shots:0,takeouts:0,sweeps:0,closest:999,endsWon:0,houseChases:0},
+ aiTimer:0,muted:false,lastScorer:-1,mode:'campaign',time:0,shotPreset:0};
+const mouse={x:900,y:248,down:false};
+function rink(){return RINKS[G.rink]}
+function rivalShort(){const w=rink().rival.name.replace(/"[^"]*"/g,'').split(' ').filter(x=>x&&x!=='The'&&x!=='Old');return (w[0]||'RIVAL').toUpperCase()}
+function persist(){try{localStorage.setItem('househunt',JSON.stringify(save))}catch(e){}}
+function banner(t,call){G.banner=t;G.bannerT=2.6;if(call)G.call=call}
+function resetEnd(){G.stones=[];G.thrown=[0,0];G.sliding=null;G.trail=[];G.particles=[];
+ const r=mulberry(4000+G.rink*131+G.end*17);
+ G.house={x:1072+(r()-.5)*30,y:248+rink().houseDrift+(r()-.5)*24};G.houseFrom=null;
+ G.turn=G.hammer===0?1:0; /* non-hammer throws first, hammer last */
+ banner('END '+G.end+' · '+(G.hammer===0?'DONKEY HAMMER':'ELEPHANT HAMMER'),rink().name.toUpperCase()+' — '+rink().ice.name.toUpperCase());}
+function startMatch(i,mode){G.rink=i;G.mode=mode||'campaign';G.end=1;G.score=[0,0];G.hammer=0;
+ G.stats={shots:0,takeouts:0,sweeps:0,closest:999,endsWon:0,houseChases:0};
+ G.screen='play';resetEnd();}
+function stonesLeft(t){return G.stonesPerEnd-G.thrown[t]}
+function currentThrower(){return G.turn}
+function throwStone(team,angle,power,spin){
+ const sp=250+power*6.4; /* power 0..100 -> 250..890 px/s */
+ const s={x:HACK.x,y:HACK.y,vx:Math.cos(angle)*sp,vy:Math.sin(angle)*sp,
+  team,spin,r:STONE_R,moving:true,id:G.stones.length,rot:0};
+ G.stones.push(s);G.thrown[team]++;G.sliding=s;G.trail=[];
+ if(team===0)G.stats.shots++;
+ playTone(team===0?520:392,.12,'triangle',.05);return s;}
+function closestStone(){let best=null,bd=1e9;for(const s of G.stones){const d=dist(s,G.house);if(d<bd){bd=d;best=s}}return{stone:best,d:bd}}
+function fleeHouse(){
+ const{stone,d}=closestStone();if(!stone||d>HOUSE_R+70)return;
+ const dx=G.house.x-stone.x,dy=G.house.y-stone.y,len=Math.hypot(dx,dy)||1;
+ const amt=rink().flee*(d<40?1.25:d<HOUSE_R?1:.55);
+ G.houseFrom={x:G.house.x,y:G.house.y};
+ G.house.x=clamp(G.house.x+dx/len*amt,930,1150);
+ G.house.y=clamp(G.house.y+dy/len*amt,150,350);
+ G.houseAnim=1;G.stats.houseChases++;
+ const cm=Math.round(amt*2.4);
+ banner('THE HOUSE FLED +'+cm+'cm '+(dx>=0?'→':'←'),
+  stone.team===0?'YOUR DONKEY SCARED IT OFF':'ELEPHANT CHASED IT — WHERE TO?');}
+function scoreEnd(){
+ const inHouse=G.stones.filter(s=>dist(s,G.house)<=HOUSE_R+STONE_R)
+  .sort((a,b)=>dist(a,G.house)-dist(b,G.house));
+ if(!inHouse.length){banner('BLANK END','HAMMER STAYS PUT');G.lastScorer=-1;return 0}
+ const win=inHouse[0].team;let pts=0;
+ for(const s of inHouse){if(s.team===win)pts++;else break}
+ G.score[win]+=pts;G.lastScorer=win;G.hammer=win===0?1:0;
+ if(win===0)G.stats.endsWon++;
+ banner((win===0?'DONKEYS SCORE ':'ELEPHANTS SCORE ')+pts,pts>=3?'HOUSEHUNT! A CROOKED NUMBER':'END '+G.end+' SETTLED');
+ return pts;}
+function afterStoneStops(){
+ const s=G.sliding;G.sliding=null;G.sweeping=false;
+ if(s&&s.team===0){const d=dist(s,G.house);G.stats.closest=Math.min(G.stats.closest,Math.round(d*2.4))}
+ fleeHouse();
+ const total=G.thrown[0]+G.thrown[1];
+ if(total>=G.stonesPerEnd*2){scoreEnd();
+   if(G.end>=G.endsPerMatch){setTimeout(finishMatch,1400);G.screen='endpause'}
+   else{G.end++;G.screen='endpause';
+     setTimeout(()=>{resetEnd();G.screen='play'},1500)}
+   return}
+ G.turn=1-G.turn;
+ if(G.turn===1)G.aiTimer=1.0;}
+function finishMatch(){G.screen='result';
+ if(G.mode==='campaign'&&G.score[0]>G.score[1]){
+  save.unlocked=Math.max(save.unlocked,Math.min(12,G.rink+2));
+  if(G.rink===11)save.trophies++;persist()}}
+function aiThrow(){
+ const sk=rink().rival.skill,r=Math.random;
+ const mine=G.stones.filter(s=>s.team===1),theirs=G.stones.filter(s=>s.team===0);
+ const{stone:best}=closestStone();
+ let target={x:G.house.x,y:G.house.y},power=58,call='DRAW TO THE BUTTON';
+ if(best&&best.team===0&&dist(best,G.house)<HOUSE_R&&r()<.25+sk*.6){
+   target={x:best.x,y:best.y};power=78+sk*14;call=dist(best,G.house)<44?'TAKEOUT!':'PEEL THE GUARD';}
+ else if(mine.length&&best&&best.team===1&&r()<.6){
+   target={x:G.house.x-150,y:G.house.y+(r()-.5)*70};power=42;call='GUARD THE HOUSE';}
+ else if(r()<.3){target={x:G.house.x+(r()-.5)*70,y:G.house.y+(r()-.5)*80};power=55;call='FREEZE ON IT';}
+ const ang=Math.atan2(target.y-HACK.y,target.x-HACK.x)+(r()-.5)*(1-sk)*.055;
+ power=clamp(power+(r()-.5)*(1-sk)*26,18,98);
+ const spin=r()<.5?1:-1;banner(''+rivalShort()+' THROWS',call);
+ throwStone(1,ang,power,spin);}
+/* ---------- physics ---------- */
+function stepPhysics(dt){
+ const ice=rink().ice;let anyMoving=false;
+ for(const s of G.stones){if(!s.moving)continue;anyMoving=true;
+  const sp=Math.hypot(s.vx,s.vy);
+  if(sp<7){s.vx=s.vy=0;s.moving=false;continue}
+  let fric=ice.friction*118;
+  for(const p of rink().patches){if(Math.hypot(s.x-p.x,s.y-p.y)<p.r)
+    fric*=p.kind==='frost'?1.55:.55}
+  const sweeping=G.sweeping&&G.sliding===s&&s.team===0;
+  if(sweeping){fric*=.42;G.stats.sweeps+=dt;
+    G.trail.push({x:s.x+26,y:s.y+(Math.random()-.5)*22,life:.7});
+    if(Math.random()<.7)G.particles.push({x:s.x+30,y:s.y+(Math.random()-.5)*30,
+      vx:60+Math.random()*80,vy:(Math.random()-.5)*90,life:.45,c:'#ffffff',r:2+Math.random()*3});}
+  const dec=fric*dt,ns=Math.max(0,sp-dec);
+  s.vx*=ns/sp;s.vy*=ns/sp;
+  /* curl: lateral bend grows as the stone slows; sweeping straightens it */
+  const curlAmt=s.spin*ice.curl*(sweeping?.35:1)*clamp(150/(sp+40),.25,1.6)*26*dt;
+  const px=-s.vy/(sp||1),py=s.vx/(sp||1);s.vx+=px*curlAmt;s.vy+=py*curlAmt;
+  s.x+=s.vx*dt;s.y+=s.vy*dt;s.rot+=sp*dt*.02*s.spin;
+  if(s.y<SHEET.y+STONE_R){s.y=SHEET.y+STONE_R;s.vy=Math.abs(s.vy)*.55}
+  if(s.y>SHEET.y+SHEET.h-STONE_R){s.y=SHEET.y+SHEET.h-STONE_R;s.vy=-Math.abs(s.vy)*.55}
+  if(s.x>SHEET.x+SHEET.w+30||s.x<SHEET.x-40){s.moving=false;s.vx=s.vy=0;s.out=true}}
+ for(let i=0;i<G.stones.length;i++)for(let j=i+1;j<G.stones.length;j++){
+  const a=G.stones[i],b=G.stones[j];if(a.out||b.out)continue;
+  const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+  if(d>0&&d<STONE_R*2){const nx=dx/d,ny=dy/d,overlap=(STONE_R*2-d)/2;
+   a.x-=nx*overlap;a.y-=ny*overlap;b.x+=nx*overlap;b.y+=ny*overlap;
+   const rvx=b.vx-a.vx,rvy=b.vy-a.vy,vn=rvx*nx+rvy*ny;
+   if(vn<0){const imp=-vn*.92;
+    a.vx-=imp*nx;a.vy-=imp*ny;b.vx+=imp*nx;b.vy+=imp*ny;
+    a.moving=b.moving=true;G.shake=Math.min(7,Math.abs(vn)*.03);
+    if(G.sliding&&(a===G.sliding||b===G.sliding)){
+      const other=a===G.sliding?b:a;
+      if(other.team!==G.sliding.team&&Math.abs(vn)>150&&G.sliding.team===0)G.stats.takeouts++;}
+    for(let k=0;k<10;k++)G.particles.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2,
+      vx:(Math.random()-.5)*220,vy:(Math.random()-.5)*220,life:.4,c:'#bfe9ff',r:2});
+    playTone(180+Math.abs(vn)*.5,.07,'square',.04);}}}
+ G.stones=G.stones.filter(s=>!s.out);
+ if(G.sliding&&!G.stones.some(s=>s.moving))afterStoneStops();
+ return anyMoving;}
+/* ---------- audio (synthesized, offline) ---------- */
+let AC=null;function playTone(f,d,type,g){if(G.muted)return;
+ try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),gn=AC.createGain();o.type=type;o.frequency.value=f;
+ gn.gain.setValueAtTime(g,AC.currentTime);gn.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);
+ o.connect(gn).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+/* ---------- drawing ---------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function text(t,x,y,size,color,align,weight){ctx.fillStyle=color;ctx.font=(weight||800)+' '+size+'px Arial';
+ ctx.textAlign=align||'left';ctx.textBaseline='middle';ctx.fillText(t,x,y)}
+function drawSheet(){
+ const ice=rink().ice;
+ ctx.fillStyle='#0a1c2c';ctx.fillRect(0,0,W,H);
+ ctx.fillStyle=ice.tint;rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,18);ctx.fill();
+ const r=mulberry(rink().pebbleSeed);
+ ctx.fillStyle='rgba(90,150,190,.16)';
+ for(let i=0;i<700;i++){ctx.fillRect(SHEET.x+r()*SHEET.w,SHEET.y+r()*SHEET.h,2,2)}
+ for(const p of rink().patches){ctx.fillStyle=p.kind==='frost'?'rgba(255,255,255,.55)':'rgba(70,170,220,.20)';
+  ctx.beginPath();ctx.ellipse(p.x,p.y,p.r,p.r*.62,0,0,TAU);ctx.fill();
+  text(p.kind==='frost'?'FROST':'SLICK',p.x,p.y,11,'rgba(20,70,110,.65)','center')}
+ ctx.strokeStyle='rgba(30,90,140,.35)';ctx.lineWidth=2;
+ for(const lx of[300,560,820]){ctx.beginPath();ctx.moveTo(lx,SHEET.y+8);ctx.lineTo(lx,SHEET.y+SHEET.h-8);ctx.stroke()}
+ text('HOG LINE',560,SHEET.y+20,12,'rgba(20,70,110,.7)','center');
+ ctx.strokeStyle='#d33';ctx.lineWidth=4;ctx.beginPath();
+ ctx.moveTo(1188,SHEET.y+8);ctx.lineTo(1188,SHEET.y+SHEET.h-8);ctx.stroke();
+ text('BACK LINE',1188,SHEET.y+SHEET.h-18,12,'#b22','center');
+ /* hack */
+ ctx.fillStyle='#28455e';rr(HACK.x-26,HACK.y-30,16,60,5);ctx.fill();
+ text('HACK',HACK.x-18,HACK.y+48,12,'#28455e','center');
+ drawHouse();}
+function drawHouse(){
+ if(G.houseFrom&&G.houseAnim>0){ctx.save();ctx.setLineDash([7,7]);
+  ctx.strokeStyle='rgba(120,60,160,.75)';ctx.lineWidth=3;
+  ctx.beginPath();ctx.arc(G.houseFrom.x,G.houseFrom.y,HOUSE_R,0,TAU);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(G.houseFrom.x,G.houseFrom.y);ctx.lineTo(G.house.x,G.house.y);ctx.stroke();
+  text('IT WAS HERE',G.houseFrom.x,G.houseFrom.y-HOUSE_R-14,13,'#7a3fa0','center');ctx.restore()}
+ const rings=[[HOUSE_R,'#2b6fd4'],[74,'#ffffff'],[42,'#e23b3b'],[15,'#ffffff']];
+ for(const[rad,c]of rings){ctx.fillStyle=c;ctx.beginPath();ctx.arc(G.house.x,G.house.y,rad,0,TAU);ctx.fill()}
+ ctx.strokeStyle='rgba(20,60,100,.5)';ctx.lineWidth=2;
+ ctx.beginPath();ctx.arc(G.house.x,G.house.y,HOUSE_R,0,TAU);ctx.stroke();
+ ctx.fillStyle='#ffb020';ctx.beginPath();ctx.arc(G.house.x,G.house.y,5,0,TAU);ctx.fill();
+ text('BUTTON',G.house.x,G.house.y+HOUSE_R+16,12,'#28455e','center');
+ if(G.houseAnim>0){const a=G.houseAnim;
+  ctx.strokeStyle='rgba(255,140,0,'+(a*.9)+')';ctx.lineWidth=5;
+  ctx.beginPath();ctx.arc(G.house.x,G.house.y,HOUSE_R+12+(1-a)*26,0,TAU);ctx.stroke()}}
+function drawAnimalHead(team){
+ /* top-down/front hybrid head, drawn facing +x (ears/trunk readable at stone size) */
+ ctx.save();ctx.rotate(-Math.PI/2); /* local +y (muzzle/trunk) -> facing +x, ears trail behind */
+ if(team===0){ /* DONKEY: long ears, grey, white muzzle, dark mane */
+  for(const side of[-1,1]){ctx.save();ctx.translate(side*8,-10);ctx.rotate(side*.42);
+   ctx.fillStyle='#8d979e';ctx.strokeStyle='#4c565e';ctx.lineWidth=1.6;
+   ctx.beginPath();ctx.ellipse(0,-9,4.2,13,0,0,TAU);ctx.fill();ctx.stroke();
+   ctx.fillStyle='#f2b8c6';ctx.beginPath();ctx.ellipse(0,-9,2,9.5,0,0,TAU);ctx.fill();ctx.restore()}
+  ctx.fillStyle='#a7b0b6';ctx.strokeStyle='#4c565e';ctx.lineWidth=1.8;
+  ctx.beginPath();ctx.ellipse(0,1,10.5,13,0,0,TAU);ctx.fill();ctx.stroke();
+  ctx.fillStyle='#3d454c';ctx.beginPath();ctx.ellipse(0,-9,3.4,6,0,0,TAU);ctx.fill(); /* mane tuft */
+  ctx.fillStyle='#f4f1e8';ctx.beginPath();ctx.ellipse(0,9.5,7,5.6,0,0,TAU);ctx.fill();
+  ctx.strokeStyle='rgba(76,86,94,.6)';ctx.lineWidth=1;ctx.stroke();
+  ctx.fillStyle='#4c565e';
+  for(const side of[-1,1]){ctx.beginPath();ctx.arc(side*2.8,10.5,1.15,0,TAU);ctx.fill()}
+  for(const side of[-1,1]){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(side*5.4,-1.5,2.7,0,TAU);ctx.fill();
+   ctx.fillStyle='#17202a';ctx.beginPath();ctx.arc(side*5.4,-1.2,1.5,0,TAU);ctx.fill()}
+  ctx.fillStyle='#ffb020';rr(-10.5,13.5,21,4.6,2.3);ctx.fill(); /* amber collar */
+ }else{ /* ELEPHANT: big round ears, long trunk, tusks, blue-grey */
+  for(const side of[-1,1]){ctx.fillStyle='#748fa8';ctx.strokeStyle='#42586c';ctx.lineWidth=1.6;
+   ctx.beginPath();ctx.ellipse(side*12.5,-1,8,11,side*.25,0,TAU);ctx.fill();ctx.stroke();
+   ctx.fillStyle='#c9a7b4';ctx.beginPath();ctx.ellipse(side*12.5,-1,4.8,7.6,side*.25,0,TAU);ctx.fill()}
+  ctx.fillStyle='#93a9bd';ctx.strokeStyle='#42586c';ctx.lineWidth=1.8;
+  ctx.beginPath();ctx.ellipse(0,-1,11,12,0,0,TAU);ctx.fill();ctx.stroke();
+  ctx.strokeStyle='#e23b3b';ctx.lineWidth=4;ctx.beginPath();ctx.arc(0,-6,8.6,Math.PI*1.12,Math.PI*1.88);ctx.stroke(); /* red headband */
+  for(const side of[-1,1]){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(side*5.6,-2.5,2.6,0,TAU);ctx.fill();
+   ctx.fillStyle='#17202a';ctx.beginPath();ctx.arc(side*5.6,-2.2,1.45,0,TAU);ctx.fill()}
+  ctx.strokeStyle='#f7f3e6';ctx.lineWidth=2.6;ctx.lineCap='round';
+  for(const side of[-1,1]){ctx.beginPath();ctx.moveTo(side*5,7);ctx.quadraticCurveTo(side*8.5,12,side*7,16.5);ctx.stroke()} /* tusks */
+  ctx.strokeStyle='#829db4';ctx.lineCap='round';
+  ctx.lineWidth=6.4;ctx.beginPath();ctx.moveTo(0,5);ctx.quadraticCurveTo(1.5,13,-2.5,19);ctx.stroke();
+  ctx.lineWidth=4.2;ctx.beginPath();ctx.moveTo(-2.5,19);ctx.quadraticCurveTo(-5.5,22.5,-3,25);ctx.stroke(); /* trunk curl */
+  ctx.strokeStyle='rgba(66,88,108,.55)';ctx.lineWidth=1.2;
+  for(const yy of[10,14,18]){ctx.beginPath();ctx.moveTo(-2.6,yy);ctx.lineTo(2.6,yy-1);ctx.stroke()}
+ }
+ ctx.restore();}
+function drawStone(s){
+ ctx.save();ctx.translate(s.x,s.y);
+ ctx.fillStyle='rgba(20,50,80,.25)';ctx.beginPath();ctx.ellipse(3,5,STONE_R+3,(STONE_R+3)*.8,0,0,TAU);ctx.fill();
+ const g=ctx.createRadialGradient(-5,-6,3,0,0,STONE_R+2);
+ g.addColorStop(0,'#ffffff');g.addColorStop(.55,'#cfd8de');g.addColorStop(1,'#7d8b94');
+ ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,STONE_R+1,0,TAU);ctx.fill();
+ ctx.strokeStyle=s.team===0?'#c46a00':'#b02a2a';ctx.lineWidth=3;ctx.stroke(); /* team rim */
+ const sp=Math.hypot(s.vx||0,s.vy||0);
+ const face=sp>12?Math.atan2(s.vy,s.vx):(s.team===0?0:Math.PI);
+ ctx.rotate(face);drawAnimalHead(s.team);
+ ctx.restore();
+ if(s===G.sliding){ctx.strokeStyle='rgba(255,176,32,.85)';ctx.lineWidth=3;
+  ctx.beginPath();ctx.arc(s.x,s.y,STONE_R+11+Math.sin(G.time*10)*2,0,TAU);ctx.stroke()}}
+function drawTeamIcon(x,y,team,scale,dim){
+ ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);if(dim)ctx.globalAlpha=.22;
+ ctx.rotate(team===0?0:Math.PI);drawAnimalHead(team);ctx.restore();}
+function drawBrush(){
+ const s=G.sliding;if(!s||!G.sweeping)return;
+ const bx=s.x+44,by=s.y+Math.sin(G.time*26)*16;
+ ctx.strokeStyle='#8a5a2b';ctx.lineWidth=6;ctx.beginPath();
+ ctx.moveTo(bx+54,by-64);ctx.lineTo(bx,by);ctx.stroke();
+ ctx.fillStyle='#ffb020';rr(bx-8,by-16,34,32,7);ctx.fill();
+ ctx.strokeStyle='#fff';ctx.lineWidth=3;
+ for(let i=0;i<5;i++){ctx.beginPath();ctx.moveTo(bx-4,by-12+i*6);ctx.lineTo(bx+22,by-12+i*6);ctx.stroke()}
+ text('SWEEP!',bx+12,by-34,17,'#c46a00','center');}
+function drawHUD(){
+ ctx.fillStyle='rgba(7,25,40,.94)';ctx.fillRect(0,0,W,56);
+ text('HOUSEHUNT',18,28,27,'#ffb020');
+ text('donkeys vs elephants',196,30,15,'#bfe3ff');
+ const info='END '+G.end+'/'+G.endsPerMatch+'  HAMMER '+(G.hammer===0?'DONKEYS':'ELEPHANTS')+
+  '  DONKEYS '+G.score[0]+' — '+G.score[1]+' ELEPHANTS'+
+  '  RINK '+(G.rink+1)+'/12';
+ text(info,1262,28,17,'#ffffff','right');
+ /* stones remaining */
+ text('DONKEYS (YOU)',160,442,12,'#ffb020','center');
+ text('ELEPHANTS',1120,442,12,'#ff8a8a','center');
+ for(let t=0;t<2;t++)for(let i=0;i<G.stonesPerEnd;i++)
+  drawTeamIcon((t===0?115:1075)+i*30,464,t,.5,i>=stonesLeft(t));
+ ctx.fillStyle='rgba(7,25,40,.88)';rr(285,440,710,32,9);ctx.fill();
+ let msg='';
+ if(G.screen==='play'&&!G.sliding&&G.turn===0)
+  msg='DONKEY THROW — aim · spin '+(G.spin>0?'IN-TURN ↻':'OUT-TURN ↺')+' (A/D) · hold Space to charge';
+ else if(G.sliding)msg=G.sliding.team===0?'SWEEP THE DONKEY! hold mouse / Space — farther, straighter':'ELEPHANT SLIDING… watch the house';
+ else if(G.turn===1)msg=''+rink().rival.name+' (elephants) is reading the ice… ('+rink().rival.style+')';
+ text(msg,640,456,15,'#eaf6ff','center');
+ if(G.bannerT>0){ctx.fillStyle='rgba(7,25,40,.82)';rr(320,74,640,58,12);ctx.fill();
+  text(G.banner,640,94,G.banner.length>34?21:24,'#ffb020','center');text(G.call,640,118,15,'#bfe3ff','center')}}
+function drawAim(){
+ if(G.screen!=='play'||G.sliding||G.turn!==0)return;
+ const a=G.aim;ctx.save();ctx.setLineDash([10,8]);ctx.strokeStyle='#c46a00';ctx.lineWidth=4;
+ ctx.beginPath();ctx.moveTo(HACK.x+20,HACK.y);
+ ctx.quadraticCurveTo(HACK.x+430,HACK.y+Math.tan(a)*430+G.spin*46,
+   HACK.x+760,HACK.y+Math.tan(a)*760+G.spin*130);ctx.stroke();ctx.restore();
+ drawStone({x:HACK.x,y:HACK.y,team:0,rot:0});
+ /* power meter */
+ ctx.fillStyle='rgba(7,25,40,.9)';rr(70,96,220,86,12);ctx.fill();
+ text('WEIGHT',84,116,15,'#bfe3ff');
+ ctx.fillStyle='#274b66';rr(84,130,192,20,8);ctx.fill();
+ const pg=ctx.createLinearGradient(84,0,276,0);pg.addColorStop(0,'#39d353');
+ pg.addColorStop(.62,'#ffb020');pg.addColorStop(1,'#e23b3b');
+ ctx.fillStyle=pg;rr(84,130,192*G.power/100,20,8);ctx.fill();
+ text(G.power<38?'GUARD WEIGHT':G.power<62?'DRAW WEIGHT':G.power<82?'HIT WEIGHT':'PEEL WEIGHT',180,168,15,'#fff','center');
+ text('SPIN '+(G.spin>0?'IN ↻':'OUT ↺'),180,190,0,'#fff');}
+function drawParticles(){
+ for(const t of G.trail){ctx.fillStyle='rgba(255,255,255,'+(t.life*.75)+')';
+  ctx.beginPath();ctx.ellipse(t.x,t.y,20,7,0,0,TAU);ctx.fill()}
+ for(const p of G.particles){ctx.fillStyle=p.c;ctx.globalAlpha=clamp(p.life*2,0,1);
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,TAU);ctx.fill();ctx.globalAlpha=1}}
+function drawMenu(){
+ drawSheet();
+ for(const s of menuStones)drawStone(s);
+ ctx.fillStyle='rgba(7,25,40,.86)';rr(238,86,804,318,20);ctx.fill();
+ text('HOUSEHUNT',640,140,64,'#ffb020','center');
+ text('DONKEYS vs ELEPHANTS',640,182,27,'#ffffff','center');
+ text('THE HOUSE FLEES YOUR CLOSEST STONE',640,208,20,'#ffd27a','center');
+ text('48 ends · 12 rinks · 8 elephant rivals · 6 ice types · 24 shot calls',640,232,19,'#bfe3ff','center');
+ text('You throw donkeys. The rivals throw elephants. After every stone stops,',640,260,18,'#eaf6ff','center');
+ text('the target rings flee the closest animal — draw perfectly and you scare it off.',640,284,18,'#eaf6ff','center');
+ ctx.fillStyle='#ffb020';rr(440,312,400,52,12);ctx.fill();
+ text('▶  PLAY RINK '+(Math.min(save.unlocked,12))+' — '+RINKS[Math.min(save.unlocked,12)-1].name.toUpperCase(),640,338,20,'#231600','center');
+ text('Click / Enter to play · M campaign map · Q quick end',640,386,16,'#bfe3ff','center');
+ drawHUDLite();}
+function drawHUDLite(){ctx.fillStyle='rgba(7,25,40,.94)';ctx.fillRect(0,0,W,56);
+ text('HOUSEHUNT',18,28,27,'#ffb020');
+ text('END '+G.end+'/'+G.endsPerMatch+'   HAMMER '+(G.hammer===0?'DONKEYS':'ELEPHANTS')+'   DONKEYS '+G.score[0]+' — '+G.score[1]+' ELEPHANTS   RINK '+(G.rink+1)+'/12 · 48 ENDS',1262,28,17,'#fff','right')}
+function drawMap(){
+ ctx.fillStyle='#0a1c2c';ctx.fillRect(0,0,W,H);drawHUDLite();
+ text('CAMPAIGN — 12 RINKS · 48 ENDS · THE HOUSE FLEES HARDER EVERY RINK',640,92,25,'#ffb020','center');
+ RINKS.forEach((r,i)=>{const x=70+(i%4)*300,y=126+Math.floor(i/4)*104,open=i<save.unlocked;
+  ctx.fillStyle=open?'#123a57':'#1a2733';rr(x,y,272,88,14);ctx.fill();
+  ctx.strokeStyle=i===G.rink?'#ffb020':'rgba(255,255,255,.18)';ctx.lineWidth=3;rr(x,y,272,88,14);ctx.stroke();
+  text((i+1)+'. '+r.name,x+16,y+24,18,open?'#fff':'#7d93a5');
+  text(r.ice.name+' · flee +'+Math.round(r.flee*2.4)+'cm',x+16,y+48,14,'#bfe3ff');
+  text(open?'vs '+r.rival.name:'🔒 win the rink before to unlock',x+16,y+70,14,open?'#ffd27a':'#7d93a5');});
+ text('Click a rink to play · Esc back',640,456,16,'#bfe3ff','center');}
+function drawResult(){
+ drawSheet();for(const s of G.stones)drawStone(s);drawHUDLite();
+ const won=G.score[0]>G.score[1],tie=G.score[0]===G.score[1];
+ ctx.fillStyle='rgba(7,25,40,.9)';rr(300,92,680,300,20);ctx.fill();
+ text(tie?'PEELED EVEN':won?'DONKEYS HUNTED THE HOUSE':'ELEPHANTS WIN — HOUSE ESCAPED',640,142,won?36:32,won?'#39d353':'#ffb020','center');
+ text('FINAL  DONKEYS '+G.score[0]+' — '+G.score[1]+' ELEPHANTS',640,188,25,'#fff','center');
+ text('elephant captain: '+rink().rival.name,640,212,15,'#bfe3ff','center');
+ const rows=[['Ends won by donkeys',G.stats.endsWon+' / '+G.endsPerMatch],['Donkeys thrown',G.stats.shots],
+  ['Takeouts',G.stats.takeouts],['House chases',G.stats.houseChases],
+  ['Closest to button',G.stats.closest>900?'—':G.stats.closest+' cm'],
+  ['Campaign',save.unlocked+'/12 rinks unlocked'+(save.trophies?' · 🏆×'+save.trophies:'')]];
+ rows.forEach((r,i)=>{text(r[0],430,240+i*24,17,'#bfe3ff');text(''+r[1],850,240+i*24,17,'#fff','right')});
+ ctx.fillStyle='#ffb020';rr(430,398,420,46,11);ctx.fill();
+ text(won&&G.rink<11?'▶ NEXT RINK':'▶ PLAY AGAIN',640,421,20,'#231600','center');}
+const menuStones=[{x:1032,y:216,team:0,rot:.4},{x:1096,y:282,team:1,rot:1.2},
+ {x:986,y:292,team:0,rot:2},{x:1128,y:206,team:1,rot:.8},{x:880,y:248,team:0,rot:1.6}];
+function draw(){
+ ctx.save();
+ if(G.shake>0){ctx.translate((Math.random()-.5)*G.shake,(Math.random()-.5)*G.shake);G.shake*=.86}
+ if(G.zoom!==1){ctx.translate(640,240);ctx.scale(G.zoom,G.zoom);ctx.translate(-G.camX,-G.camY)}
+ if(G.screen==='menu')drawMenu();
+ else if(G.screen==='map')drawMap();
+ else if(G.screen==='result')drawResult();
+ else{drawSheet();drawParticles();
+  for(const s of G.stones)drawStone(s);
+  drawBrush();drawAim()}
+ ctx.restore();
+ if(G.screen==='play'||G.screen==='endpause')drawHUD();}
+/* ---------- input ---------- */
+function canvasPos(e){const r=cv.getBoundingClientRect();
+ return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('mousemove',e=>{const p=canvasPos(e);mouse.x=p.x;mouse.y=p.y;
+ if(G.screen==='play'&&!G.sliding&&G.turn===0)
+  G.aim=clamp(Math.atan2(p.y-HACK.y,Math.max(120,p.x-HACK.x)),-.32,.32);});
+cv.addEventListener('mousedown',e=>{const p=canvasPos(e);mouse.down=true;
+ if(G.screen==='menu'){startMatch(Math.min(save.unlocked,12)-1);return}
+ if(G.screen==='result'){startMatch(G.score[0]>G.score[1]&&G.rink<11?G.rink+1:G.rink);return}
+ if(G.screen==='map'){const i=RINKS.findIndex((r,k)=>{const x=70+(k%4)*300,y=126+Math.floor(k/4)*104;
+   return p.x>x&&p.x<x+272&&p.y>y&&p.y<y+88});
+  if(i>=0&&i<save.unlocked)startMatch(i);return}
+ if(G.screen==='play'){if(G.sliding&&G.sliding.team===0)G.sweeping=true;
+  else if(G.turn===0){G.charging=true;G.power=0;G.chargeDir=1}}});
+window.addEventListener('mouseup',()=>{mouse.down=false;G.sweeping=false;
+ if(G.charging){G.charging=false;
+  if(G.screen==='play'&&G.turn===0&&!G.sliding){
+   banner('DONKEY AWAY',SHOT_CALLS[Math.floor(Math.random()*SHOT_CALLS.length)]);
+   throwStone(0,G.aim,Math.max(12,G.power),G.spin);G.power=0;}}});
+const keys={};
+window.addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key===' '){e.preventDefault();
+  if(G.screen==='play'&&G.sliding&&G.sliding.team===0)G.sweeping=true;
+  else if(G.screen==='play'&&G.turn===0&&!G.charging){G.charging=true;G.power=0;G.chargeDir=1}}
+ if(e.key==='Enter'&&G.screen==='menu')startMatch(Math.min(save.unlocked,12)-1);
+ if(e.key.toLowerCase()==='m')G.screen=G.screen==='map'?'menu':'map';
+ if(e.key.toLowerCase()==='q'&&G.screen==='menu'){startMatch(0,'quick');G.endsPerMatch=1}
+ if(e.key==='Escape')G.screen='menu';
+ if(e.key.toLowerCase()==='n'){G.muted=!G.muted;syncButtons()}
+ if(e.key.toLowerCase()==='a')G.spin=-1;
+ if(e.key.toLowerCase()==='d')G.spin=1;
+ if(e.key==='ArrowUp')G.aim=clamp(G.aim-.012,-.32,.32);
+ if(e.key==='ArrowDown')G.aim=clamp(G.aim+.012,-.32,.32);});
+window.addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;
+ if(e.key===' '){G.sweeping=false;
+  if(G.charging){G.charging=false;
+   if(G.screen==='play'&&G.turn===0&&!G.sliding){
+    banner('DONKEY AWAY',SHOT_CALLS[Math.floor(Math.random()*SHOT_CALLS.length)]);
+    throwStone(0,G.aim,Math.max(12,G.power),G.spin);G.power=0;}}}});
+function holdButton(id,down,up){const el=document.getElementById(id);
+ el.addEventListener('mousedown',e=>{e.preventDefault();down()});
+ el.addEventListener('mouseup',up);el.addEventListener('mouseleave',up);}
+holdButton('bThrow',()=>{if(G.screen==='menu')startMatch(0);
+ else if(G.screen==='play'&&G.turn===0&&!G.sliding){G.charging=true;G.power=0;G.chargeDir=1}},
+ ()=>{if(G.charging){G.charging=false;throwStone(0,G.aim,Math.max(12,G.power),G.spin);G.power=0}});
+holdButton('bSweep',()=>{if(G.sliding&&G.sliding.team===0)G.sweeping=true},()=>G.sweeping=false);
+document.getElementById('bSpin').onclick=()=>{G.spin*=-1;syncButtons()};
+document.getElementById('bMode').onclick=()=>{G.screen=G.screen==='map'?'menu':'map'};
+document.getElementById('bSound').onclick=()=>{G.muted=!G.muted;syncButtons()};
+function syncButtons(){document.getElementById('bSpin').textContent='SPIN: '+(G.spin>0?'IN-TURN ↻':'OUT-TURN ↺');
+ document.getElementById('bSound').textContent=G.muted?'SOUND OFF':'SOUND ON'}
+/* ---------- screenshot presets (?shot=1..4) & self-test (?test=1) ---------- */
+function stage(shot){
+ G.shotPreset=shot;startMatch(shot===4?11:2);G.screen='play';
+ G.end=shot===4?4:2;G.score=shot===4?[5,3]:[3,2];G.hammer=0;
+ const put=(x,y,team,rot)=>G.stones.push({x,y,vx:0,vy:0,team,spin:1,r:STONE_R,moving:false,rot:rot||0});
+ if(shot===1){G.house={x:1092,y:224};G.houseFrom={x:1064,y:248};G.houseAnim=.9;
+  put(1058,206,0,.4);put(1118,262,1,1.1);put(1006,286,0,2);put(1140,196,1,.7);put(872,248,0,1.5);
+  G.thrown=[2,2];G.turn=0;G.power=56;banner('THE HOUSE FLED +67cm →','YOUR DONKEY SCARED IT OFF');}
+ if(shot===2){G.zoom=1.55;G.camX=1010;G.camY=248;G.house={x:1104,y:212};
+  G.houseFrom={x:1072,y:248};G.houseAnim=1;put(1062,196,0,.5);put(1136,258,1,1.3);put(990,300,0,2.1);
+  const s={x:918,y:262,vx:330,vy:-26,team:0,spin:1,r:STONE_R,moving:true,rot:1};
+  G.stones.push(s);G.sliding=s;G.sweeping=true;G.thrown=[3,2];
+  for(let i=0;i<26;i++)G.trail.push({x:880-i*17,y:266+Math.sin(i)*9,life:.95-i*.025});
+  banner('SWEEP THE DONKEY PAST THE GUARD','FREEZE ON THE ELEPHANT');}
+ if(shot===3){G.house={x:1088,y:238};put(1078,232,1,.8);put(1018,300,0,1.7);put(1132,292,1,2.4);
+  const s={x:1036,y:228,vx:520,vy:12,team:0,spin:-1,r:STONE_R,moving:true,rot:2};
+  G.stones.push(s);G.sliding=s;G.thrown=[3,3];G.shake=5;
+  for(let i=0;i<42;i++)G.particles.push({x:1058+(Math.random()-.5)*90,y:230+(Math.random()-.5)*90,
+    vx:0,vy:0,life:.9,c:i%3?'#bfe9ff':'#ffb020',r:2+Math.random()*3});
+  banner('DONKEY TAKEOUT — DIRECT HIT ON ELEPHANT','DOUBLE TAKEOUT');}
+ if(shot===4){G.house={x:1100,y:230};put(1082,218,0,.4);put(1120,256,0,1.2);
+  put(1044,282,1,2);put(1148,204,1,.9);G.thrown=[4,4];
+  G.stats={shots:16,takeouts:5,sweeps:9,closest:18,endsWon:3,houseChases:23};
+  save.unlocked=12;G.screen='result';G.bannerT=0;}
+ G.bannerT=99;}
+function selfTest(){
+ const out=[];const ok=(n,c)=>out.push((c?'PASS ':'FAIL ')+n);
+ ok('12 rinks',RINKS.length===12);ok('48 ends',RINKS.length*4===48);
+ ok('8 rivals',RIVALS.length===8);ok('6 ice types',ICE.length===6);
+ ok('24 shot calls',SHOT_CALLS.length===24);
+ startMatch(0);const hx=G.house.x;
+ G.stones.push({x:G.house.x-20,y:G.house.y,vx:0,vy:0,team:0,spin:1,r:STONE_R,moving:false,rot:0});
+ fleeHouse();ok('house flees away from closest stone',G.house.x>hx);
+ G.stones=[{x:G.house.x,y:G.house.y,vx:0,vy:0,team:0,spin:1,r:STONE_R,moving:false,rot:0},
+  {x:G.house.x+30,y:G.house.y,vx:0,vy:0,team:0,spin:1,r:STONE_R,moving:false,rot:0},
+  {x:G.house.x+80,y:G.house.y,vx:0,vy:0,team:1,spin:1,r:STONE_R,moving:false,rot:0}];
+ ok('scoring counts only closer stones',scoreEnd()===2&&G.score[0]===2);
+ startMatch(1);const s=throwStone(0,0,56,1);let steps=0;
+ while(G.stones.some(x=>x.moving)&&steps<4000){stepPhysics(1/60);steps++}
+ ok('thrown stone slides and stops',steps>60&&steps<4000&&!s.moving);
+ ok('stone travelled down-sheet',s.x>620);
+ startMatch(2);throwStone(0,0,84,1);
+ const target={x:760,y:248,vx:0,vy:0,team:1,spin:1,r:STONE_R,moving:false,rot:0};
+ G.stones.push(target);steps=0;
+ while(G.stones.some(x=>x.moving)&&steps<4000){stepPhysics(1/60);steps++}
+ ok('collision moves target stone',Math.abs(target.x-760)>4||Math.abs(target.y-248)>4);
+ let animalsOk=true;try{drawStone({x:120,y:120,team:0,rot:0});drawStone({x:220,y:120,team:1,rot:0})}catch(e){animalsOk=false}
+ ok('donkey and elephant stones draw',animalsOk);
+ const el=document.createElement('pre');el.id='test-results';
+ el.textContent=out.join('\n')+'\n'+(out.every(l=>l.startsWith('PASS'))?'ALL TESTS PASS':'SOME TESTS FAILED');
+ document.body.appendChild(el);document.title=el.textContent.split('\n').pop();}
+const params=new URLSearchParams(location.search);
+if(params.get('shot'))stage(parseInt(params.get('shot'),10));
+if(params.get('test'))selfTest();
+window.__HOUSEHUNT={G,RINKS,RIVALS,ICE,SHOT_CALLS,startMatch,throwStone,stepPhysics,scoreEnd,fleeHouse,stage};
+/* ---------- main loop ---------- */
+let last=performance.now();
+function loop(now){const dt=Math.min(.033,(now-last)/1000);last=now;G.time+=dt;
+ if(G.bannerT>0&&G.bannerT<90)G.bannerT-=dt;
+ if(G.houseAnim>0)G.houseAnim=Math.max(0,G.houseAnim-dt*.55);
+ if(G.charging){G.power+=G.chargeDir*dt*95;
+  if(G.power>=100){G.power=100;G.chargeDir=-1}if(G.power<=0){G.power=0;G.chargeDir=1}}
+ if(G.screen==='play'){
+  if(G.sliding||G.stones.some(s=>s.moving)){const n=3;for(let i=0;i<n;i++)stepPhysics(dt/n)}
+  else if(G.turn===1&&G.thrown[1]<G.stonesPerEnd){G.aiTimer-=dt;if(G.aiTimer<=0)aiThrow()}}
+ for(const p of G.particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}
+ G.particles=G.particles.filter(p=>p.life>0);
+ for(const t of G.trail)t.life-=dt*.8;G.trail=G.trail.filter(t=>t.life>0);
+ draw();requestAnimationFrame(loop)}
+syncButtons();requestAnimationFrame(loop);
+</script>
+</body></html>
