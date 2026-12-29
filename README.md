@@ -36,10 +36,10 @@ or run `node serve.ts` and visit http://localhost:8080.
 
 ## Screenshots
 
-![Donkeys vs elephants — the house fled](screenshots/1.png)
-![Sweeping the donkey, close-up](screenshots/2.png)
-![Donkey takeout hits an elephant](screenshots/3.png)
-![Donkeys win — result card](screenshots/4.png)
+![Donkeys vs elephants — the house fled](screenshots/515f81dd-a8f6-43ed-b157-b5c645500682.png)
+![Sweeping the donkey, close-up](screenshots/841e574a-020e-4506-aa9c-b291c28cc30a.png)
+![Donkey takeout hits an elephant](screenshots/ae71d894-cd92-4fad-95ca-001fbbb97b08.png)
+![Donkeys win — result card](screenshots/2feeee21-de6c-480b-82fa-249aa58f2177.png)
 
 ## Build / verify
 

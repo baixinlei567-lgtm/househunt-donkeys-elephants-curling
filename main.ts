@@ -25,9 +25,9 @@
 //   to charge weight and release to throw, hold mouse/Space while
 //   your stone slides to sweep, M opens the campaign map, Q a
 //   quick end, N mutes. On-screen buttons mirror every control.
-// Screenshots: screenshots/1.png (donkeys vs elephants in the
+// Screenshots: screenshots/515f81dd-a8f6-43ed-b157-b5c645500682.png (donkeys vs elephants in the
 //   house, it just fled +67cm, aim line and weight meter up),
-//   2.png (close-up sweeping a donkey, brush trail carrying a
+//   screenshots/841e574a-020e-4506-aa9c-b291c28cc30a.png (close-up sweeping a donkey, brush trail carrying a
 //   freeze past the elephant guard), 3.png (donkey takeout impact
 //   on an elephant, ice spray), 4.png (donkeys-win result card,
 //   takeouts, house chases and closest-to-button stats).
